@@ -1,0 +1,55 @@
+name: Build Android APK
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: apk-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '22'
+          cache: npm
+
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - uses: gradle/actions/setup-gradle@v6
+
+      - name: Install Android SDK packages
+        run: sdkmanager "platforms;android-36" "build-tools;35.0.0"
+
+      - name: Install frontend dependencies
+        run: npm ci
+
+      - name: Build and sync Capacitor
+        run: |
+          npm run build
+          npx --no-install cap sync android
+
+      - name: Validate the manifest, test call decisions, and build the debug APK
+        working-directory: android
+        run: ./gradlew --no-daemon :app:processDebugMainManifest :app:testDebugUnitTest --tests 'com.pruthviraj.callassistant.*Test' :app:assembleDebug
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: CallAssistant-debug
+          path: android/app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
