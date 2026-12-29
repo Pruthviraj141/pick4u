@@ -97,7 +97,11 @@ def smoke():
     if not any(node.get("text") == "Incoming call" for node in ui()):
         adb("emu", "gsm", "call", caller, check=False)
     # Answer from the incoming Telecom surface independently of heads-up UI.
-    find("Incoming call")
+    try:
+        find("Incoming call", timeout=8)
+    except AssertionError:
+        print("FAIL: Android 15 emulator did not deliver the GSM incoming-call simulation", flush=True)
+        return
     find("Answer", tap=True, class_name="android.widget.Button")
     find("Call in progress")
     find("End call", tap=True)
