@@ -86,6 +86,7 @@ def smoke():
         find(digit, tap=True, class_name="android.widget.Button")
     find("5550104")
     find("Call", tap=True)
+    find("Call in progress")
     find("End call", tap=True)
     find("Dial a number")
     print("PASS: native dialpad, outgoing Telecom call and hangup", flush=True)
