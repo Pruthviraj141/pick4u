@@ -29,7 +29,7 @@ internal object NativeCallViews {
     fun Activity.callPage(): LinearLayout {
         WindowCompat.setDecorFitsSystemWindows(window, false)
         val scroll = ScrollView(this).apply {
-            setBackgroundColor(background)
+            setBackgroundColor(NativeCallViews.background)
             isFillViewport = true
             clipToPadding = false
         }
