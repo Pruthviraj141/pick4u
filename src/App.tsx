@@ -1,100 +1,150 @@
-import { CircleAlert, History, PhoneCall, UsersRound } from 'lucide-react'
+import { CircleAlert, History, PhoneCall, Settings2, ShieldCheck, Upload, UsersRound } from 'lucide-react'
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { AssistantDashboard } from './features/assistant/AssistantDashboard'
-import { RecentActivity } from './features/assistant/RecentActivity'
+import { Toggle } from './components/Toggle'
 import { ContactManager } from './features/contacts/ContactManager'
+import { CallHistory, RecordDetail, RecordList } from './features/messages/CallHistory'
+import { Settings } from './features/messages/Settings'
 import { callAssistant, isAndroid } from './native/callAssistant'
 import type { AssistantSettings, CallEvent, NativeStatus } from './native/callAssistant'
+import { messages } from './native/messageAssistant'
+import type { AudioDraft, Capabilities, Filter, HistoryPage, HistoryRecord, Preferences } from './native/messageAssistant'
 
 const pages = [
-  { id: 'assistant', label: 'Assistant', Icon: PhoneCall },
-  { id: 'numbers', label: 'Numbers', Icon: UsersRound },
-  { id: 'activity', label: 'Activity', Icon: History },
+  { id: 'assistant', label: 'Dashboard', Icon: PhoneCall },
+  { id: 'history', label: 'History', Icon: History },
+  { id: 'contacts', label: 'Contacts', Icon: UsersRound },
+  { id: 'settings', label: 'Settings', Icon: Settings2 },
 ] as const
 
-function currentPage() {
-  return pages.find(({ id }) => location.hash === `#${id}`)?.id ?? 'assistant'
+function route() {
+  const [segment, id] = location.hash.slice(1).split('/')
+  return { page: pages.find((item) => item.id === segment)?.id ?? 'assistant', id }
 }
 
-function messageFor(error: unknown) {
-  return error instanceof Error ? error.message : 'Android could not complete the action.'
-}
+const emptyHistory: HistoryPage = { records: [], stats: { calls: 0, missed: 0, callbacks: 0 } }
+const messageFor = (error: unknown) => error instanceof Error ? error.message : 'Android could not complete the action.'
 
 export default function App() {
-  const [page, setPage] = useState(currentPage)
-  const [status, setStatus] = useState<NativeStatus | null>(null)
-  const [settings, setSettings] = useState<AssistantSettings | null>(null)
+  const [{ page, id }, setRoute] = useState(route)
+  const [native, setNative] = useState<NativeStatus | null>(null)
+  const [phone, setPhone] = useState<AssistantSettings | null>(null)
+  const [preferences, setPreferences] = useState<Preferences | null>(null)
+  const [facts, setFacts] = useState<Capabilities | null>(null)
   const [events, setEvents] = useState<CallEvent[]>([])
+  const [history, setHistory] = useState(emptyHistory)
+  const [recent, setRecent] = useState<HistoryRecord[]>([])
+  const [detail, setDetail] = useState<HistoryRecord | null>(null)
+  const [query, setQuery] = useState('')
+  const [filter, setFilter] = useState<Filter>('all')
+  const [more, setMore] = useState(false)
+  const [revision, revise] = useState(0)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
+  const [feedback, setFeedback] = useState('')
+  const [recording, setRecording] = useState(false)
+  const [draft, setDraft] = useState<AudioDraft | null>(null)
+  const [attachTo, setAttachTo] = useState('')
+  const [consent, setConsent] = useState(false)
   const running = useRef(false)
-  const settingsRevision = useRef(0)
+  const rowQueryRevision = useRef(0)
 
-  const loadFromAndroid = useCallback(async () => {
-    const revision = settingsRevision.current
-    const [nativeStatus, nativeSettings, history] = await Promise.all([
-      callAssistant.getStatus(), callAssistant.getSettings(), callAssistant.getRecentEvents(),
+  const refresh = useCallback(async () => {
+    const [state, config, preferences, capabilities, diagnostics] = await Promise.all([
+      callAssistant.getStatus(), callAssistant.getSettings(), messages.getPreferences(),
+      messages.capabilities(), callAssistant.getRecentEvents(),
     ])
-    setStatus(nativeStatus)
-    if (revision === settingsRevision.current) setSettings(nativeSettings)
-    setEvents(history.events)
+    setNative(state)
+    setPhone(config)
+    setPreferences(preferences)
+    setFacts(capabilities)
+    setEvents(diagnostics.events)
   }, [])
 
   useEffect(() => {
-    function onHashChange() {
-      setPage(currentPage())
-      window.scrollTo(0, 0)
-    }
-    window.addEventListener('hashchange', onHashChange)
-    return () => window.removeEventListener('hashchange', onHashChange)
+    const update = () => { setRoute(route()); window.scrollTo(0, 0) }
+    window.addEventListener('hashchange', update)
+    return () => window.removeEventListener('hashchange', update)
   }, [])
+
+  useEffect(() => {
+    document.documentElement.dataset.theme = preferences?.theme ?? 'system'
+  }, [preferences?.theme])
 
   useEffect(() => {
     if (!isAndroid) return
+    const fail = (problem: unknown) => setError(messageFor(problem))
     let disposed = false
-    let timer: number | undefined
-    const refresh = () => {
-      if (!disposed) void loadFromAndroid().catch((problem: unknown) => setError(messageFor(problem)))
+    let refreshTimer: ReturnType<typeof setTimeout> | undefined
+    const update = () => { if (!disposed) void refresh().catch(fail) }
+    const openSummary = () => {
+      void messages.getSummaryTarget().then(({ id }) => {
+        if (!disposed && id) location.hash = `history/${id}`
+      }).catch(fail)
     }
-    const statusSubscription = callAssistant.addListener('statusChanged', (state) => {
-      if (!disposed) setStatus(state)
-    })
-    const eventsSubscription = callAssistant.addListener('eventsChanged', () => {
-      if (disposed) return
-      window.clearTimeout(timer)
-      timer = window.setTimeout(() => {
-        void callAssistant.getRecentEvents().then(({ events }) => {
-          if (!disposed) setEvents(events)
-        }).catch((problem: unknown) => {
-          if (!disposed) setError(messageFor(problem))
-        })
-      }, 100)
-    })
-    const subscriptions = Promise.allSettled([statusSubscription, eventsSubscription])
-    const onVisibility = () => { if (document.visibilityState === 'visible') refresh() }
+    const subscriptions = Promise.allSettled([
+      callAssistant.addListener('statusChanged', (state) => { if (!disposed) setNative(state) }),
+      callAssistant.addListener('eventsChanged', () => {
+        clearTimeout(refreshTimer)
+        refreshTimer = setTimeout(update, 100)
+      }),
+      messages.addListener('historyChanged', () => { if (!disposed) revise((value) => value + 1) }),
+      messages.addListener('summaryLink', openSummary),
+      messages.addListener('draftCleared', () => { if (!disposed) setDraft(null) }),
+      messages.addListener('micFinished', (result) => {
+        if (disposed) return
+        setRecording(false)
+        if ('token' in result) { setConsent(false); setDraft(result) }
+      }),
+    ])
+    const onVisibility = () => { if (document.visibilityState === 'visible') update() }
     document.addEventListener('visibilitychange', onVisibility)
-    window.addEventListener('focus', refresh)
-    refresh()
+    update()
+    openSummary()
     return () => {
       disposed = true
-      window.clearTimeout(timer)
+      clearTimeout(refreshTimer)
       document.removeEventListener('visibilitychange', onVisibility)
-      window.removeEventListener('focus', refresh)
-      void subscriptions.then((results) => {
-        results.forEach((result) => {
-          if (result.status === 'fulfilled') void result.value.remove().catch(() => undefined)
-        })
-      })
+      void subscriptions.then((items) => items.forEach((item) => {
+        if (item.status === 'fulfilled') void item.value.remove().catch(() => undefined)
+      }))
     }
-  }, [loadFromAndroid])
+  }, [refresh])
 
-  async function perform(action: () => Promise<unknown>) {
+  useEffect(() => {
+    if (!isAndroid || (page !== 'assistant' && page !== 'history')) return
+    const sequence = ++rowQueryRevision.current
+    const timer = setTimeout(() => {
+      void messages.listHistory(page === 'assistant' ? { filter: 'summaries' } : { query, filter })
+        .then((result) => {
+          if (rowQueryRevision.current !== sequence) return
+          setHistory(result)
+          setMore(result.records.length === 60)
+          if (page === 'assistant') setRecent(result.records.slice(0, 4))
+        }).catch((problem: unknown) => setError(messageFor(problem)))
+    }, 100)
+    return () => { clearTimeout(timer); rowQueryRevision.current += 1 }
+  }, [page, query, filter, revision])
+
+  useEffect(() => {
+    if (!id || page !== 'history' || !isAndroid) return
+    let active = true
+    void messages.getRecord({ id }).then((record) => {
+      if (active) setDetail(record)
+    }).catch((problem: unknown) => {
+      if (active) { setError(messageFor(problem)); location.hash = 'history' }
+    })
+    return () => { active = false }
+  }, [page, id, revision])
+
+  async function perform(action: () => Promise<unknown>, success?: string) {
     if (!isAndroid || running.current) return false
     running.current = true
     setBusy(true)
     setError('')
+    setFeedback('')
     try {
       await action()
+      if (success) setFeedback(success)
       return true
     } catch (problem) {
       setError(messageFor(problem))
@@ -105,95 +155,139 @@ export default function App() {
     }
   }
 
-  function run(action: () => Promise<unknown>) {
+  function run(action: () => Promise<unknown>, success?: string) {
+    void perform(async () => { await action(); await refresh() }, success)
+  }
+
+  function savePhone(action: () => Promise<AssistantSettings>) {
+    return perform(async () => setPhone(await action()))
+  }
+
+  function importAudio(target = '') {
     void perform(async () => {
-      await action()
-      setStatus(await callAssistant.getStatus())
+      const result = await messages.pickAudio()
+      if ('token' in result) { setAttachTo(target); setConsent(false); setDraft(result) }
     })
   }
 
-  function save(action: () => Promise<AssistantSettings>) {
-    return perform(async () => {
-      const updated = await action()
-      settingsRevision.current += 1
-      setSettings(updated)
-    })
-  }
-
-  function chooseContact() {
+  function submitAudio() {
+    if (!draft || !consent) return
     void perform(async () => {
-      const selected = await callAssistant.pickContactNumber()
-      if (selected.cancelled) return
-      const updated = await callAssistant.addAllowedNumber({ number: selected.number, name: selected.name })
-      settingsRevision.current += 1
-      setSettings(updated)
+      const token = draft.token
+      setDraft(null)
+      const response = await messages.submitAudio({ token, consent, callId: attachTo || undefined })
+      location.hash = `history/${response.id}`
     })
   }
 
   return (
     <div className="app-shell">
       <header className="app-header">
-        <div className="brand-icon"><PhoneCall size={22} aria-hidden="true" /></div>
-        <div>
-          <h1>Call Assistant</h1>
-          <p>Selective auto-answer</p>
-        </div>
+        <span className="brand-icon"><PhoneCall size={22} aria-hidden="true" /></span>
+        <div><h1>Call Assistant</h1><p>Personal call and message assistant</p></div>
       </header>
-
       <main id="main-content">
-        {!isAndroid && page !== 'assistant' && (
-          <p className="notice"><CircleAlert size={17} aria-hidden="true" /> Browser preview. Cellular call features require the Android app.</p>
-        )}
-        {error && (
-          <div className="action-error" role="alert">
-            <CircleAlert size={18} aria-hidden="true" />
-            <span>{error}</span>
-            <button className="text-link" onClick={() => setError('')}>Dismiss</button>
+        {!isAndroid && <p className="notice"><CircleAlert size={18} aria-hidden="true" /> Android is required for calls, audio imports and local history.</p>}
+        {error && <div className="action-error" role="alert"><CircleAlert size={18} aria-hidden="true" />
+          <span>{error}</span><button className="text-link" onClick={() => setError('')}>Dismiss</button>
+        </div>}
+        {feedback && <p className="notice" role="status">{feedback}</p>}
+        {draft && <section className="settings-panel consent-panel" aria-label="Review audio upload">
+          <h3>Review audio upload</h3><p>{draft.label}</p>
+          <p className="subtle">Groq will receive the audio for transcription and the transcript for summarization.</p>
+          {attachTo && <p className="subtle">This summary will be attached to the selected call.</p>}
+          <label className="check-row"><input type="checkbox" checked={consent} onChange={(event) => setConsent(event.target.checked)} />
+            I have permission to send this recording to Groq for processing.
+          </label>
+          {!preferences?.groqConfigured && <a className="text-link" href="#settings">Add your Groq key in Settings</a>}
+          <div className="button-group">
+            <button className="button button-primary" disabled={busy || !consent || !preferences?.groqConfigured} onClick={submitAudio}>Transcribe and summarize</button>
+            <button className="button" disabled={busy} onClick={() => void perform(async () => { await messages.discardAudio(); setDraft(null) })}>Discard audio</button>
           </div>
-        )}
-        {page === 'assistant' && (
-          <>
-            <AssistantDashboard
-              isAndroid={isAndroid}
-              busy={busy}
-              status={status}
-              settings={settings}
-              run={run}
-              onToggle={(enabled) => void save(() => callAssistant.setEnabled({ enabled }))}
-              onDelay={(seconds) => void save(() => callAssistant.setAnswerDelay({ seconds }))}
-            />
-            <RecentActivity events={events} available={isAndroid && settings !== null} preview />
-          </>
-        )}
-        {page === 'numbers' && (
-          <ContactManager
-            entries={settings?.entries ?? []}
-            available={isAndroid && settings !== null}
-            busy={busy}
-            onAdd={(number) => save(() => callAssistant.addAllowedNumber({ number }))}
-            onChoose={chooseContact}
-            onRemove={(number) => void save(() => callAssistant.removeAllowedNumber({ number }))}
-            onEnable={(number, enabled) => void save(() => callAssistant.setContactEnabled({ number, enabled }))}
-          />
-        )}
-        {page === 'activity' && (
-          <RecentActivity events={events} available={isAndroid && settings !== null} busy={busy} onClear={() => {
-            void perform(async () => {
-              await callAssistant.clearRecentEvents()
-              setEvents([])
-            })
-          }} />
-        )}
-      </main>
+        </section>}
 
+        {page === 'assistant' && <>
+          <section className="hero-panel">
+            <div className="hero-top">
+              <span className="hero-icon"><ShieldCheck size={25} aria-hidden="true" /></span>
+              <Toggle label="Unattended AI answering" checked={false} disabled onChange={() => undefined} />
+            </div>
+            <h2>Manual call handling</h2>
+            <p>Unattended AI answering requires verified caller audio and speech delivery on a physical phone. Import a recording to create a summary.</p>
+            <div className="button-group hero-action">
+              <button className="button button-primary" disabled={busy || !preferences || recording} onClick={() => importAudio()}><Upload size={17} /> Import audio</button>
+              <a className="button" href="#settings">Check readiness</a>
+              {native?.hasCurrentCall && <button className="button" disabled={busy} onClick={() => run(callAssistant.openCurrentCall)}>Return to call</button>}
+              {native?.isDefaultDialer && !native.hasCurrentCall && <button className="button" disabled={busy} onClick={() => run(callAssistant.openDialpad)}>Open dialpad</button>}
+            </div>
+          </section>
+          <div className="daily-stats">
+            <div><strong>{history.stats.calls}</strong><span>Calls today</span></div>
+            <div><strong>{history.stats.missed}</strong><span>Missed today</span></div>
+            <a href="#history" onClick={() => setFilter('callback')}><strong>{history.stats.callbacks}</strong><span>Pending callbacks</span></a>
+          </div>
+          <div className="section-heading"><h2>Recent summaries</h2><a href="#history" className="text-link" onClick={() => setFilter('all')}>View history</a></div>
+          <RecordList records={recent} empty="No summaries saved yet" />
+        </>}
+
+        {page === 'contacts' && <ContactManager
+          entries={phone?.entries ?? []} available={phone !== null} busy={busy}
+          onAdd={(number) => savePhone(() => callAssistant.addAllowedNumber({ number }))}
+          onChoose={() => void perform(async () => {
+            const selected = await callAssistant.pickContactNumber()
+            if (!selected.cancelled) setPhone(await callAssistant.addAllowedNumber({ number: selected.number, name: selected.name }))
+          })}
+          onRemove={(number) => void savePhone(() => callAssistant.removeAllowedNumber({ number }))}
+          onEnable={(number, enabled) => void savePhone(() => callAssistant.setContactEnabled({ number, enabled }))}
+        />}
+
+        {page === 'history' && (!id ? <CallHistory records={history.records} query={query} filter={filter} more={more}
+          busy={busy || !isAndroid} setQuery={setQuery} setFilter={setFilter}
+          clear={() => run(messages.clearHistory, 'History cleared.')}
+          loadMore={() => void perform(async () => {
+            const last = history.records.at(-1)
+            if (!last) return
+            const sequence = rowQueryRevision.current
+            const next = await messages.listHistory({ query, filter, beforeAt: last.at, beforeId: last.id })
+            if (rowQueryRevision.current !== sequence) return
+            setHistory((current) => ({ ...next, records: [...current.records, ...next.records] }))
+            setMore(next.records.length === 60)
+          })}
+        /> : detail?.id === id ? <RecordDetail key={id} record={detail} busy={busy}
+          action={(kind) => {
+            if (kind === 'attach') { importAudio(id); return }
+            if (kind === 'callback') { run(() => messages.callBack({ id })); return }
+            void perform(async () => {
+              if (kind === 'transcript') await messages.deleteTranscript({ id })
+              if (kind === 'complete') await messages.completeCallback({ id })
+              if (kind === 'delete') { await messages.deleteRecord({ id }); location.hash = 'history' }
+              else revise((value) => value + 1)
+            })
+          }}
+        /> : <p className="notice" role="status">Loading call details…</p>)}
+
+        {page === 'settings' && phone && preferences && <Settings
+          busy={busy} status={native} facts={facts} settings={phone} preferences={preferences} events={events} recording={recording}
+          run={run} changeCallSettings={(action) => void savePhone(action)}
+          save={(value) => perform(async () => setPreferences(await messages.savePreferences(value)), 'Preferences saved.')}
+          importAudio={() => importAudio()} startRecording={() => void perform(async () => {
+            setAttachTo('')
+            await messages.startMicTest({ consent: true })
+            setRecording(true)
+          })}
+          stopRecording={() => void perform(async () => {
+            const result = await messages.stopMicTest()
+            setRecording(false)
+            if ('token' in result) { setConsent(false); setDraft(result) }
+          })}
+          cancelRecording={() => void perform(async () => { await messages.cancelMicTest(); setRecording(false) })}
+        />}
+      </main>
       <nav className="bottom-nav" aria-label="Main navigation">
         <div className="nav-items">
-          {pages.map(({ id, label, Icon }) => (
-            <a key={id} href={`#${id}`} aria-current={page === id ? 'page' : undefined}>
-              <Icon size={20} aria-hidden="true" />
-              {label}
-            </a>
-          ))}
+          {pages.map(({ id, label, Icon }) => <a key={id} href={`#${id}`} aria-current={page === id ? 'page' : undefined}>
+            <Icon size={20} aria-hidden="true" />{label}
+          </a>)}
         </div>
       </nav>
     </div>

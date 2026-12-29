@@ -22,11 +22,15 @@ class AssistantInCallService : InCallService() {
     private class TrackedCall(val callback: Call.Callback) {
         val id: String = UUID.randomUUID().toString()
         val gate = AnswerGate()
+        val aiSession = AssistantSession()
         var evaluated = false
         var pending: Runnable? = null
         var confirmationTimeout: Runnable? = null
         var confirmationNumber: String? = null
         var lastNotificationState: Int? = null
+        var diagnosticAnswered = false
+        var everActive = false
+        var endedAt = 0L
     }
 
     private val handler = Handler(Looper.getMainLooper())
@@ -208,10 +212,13 @@ class AssistantInCallService : InCallService() {
     private fun refresh(call: Call) {
         val item = tracked[call] ?: return
         val state = call.telecomState()
+        if (state == Call.STATE_ACTIVE || state == Call.STATE_HOLDING) item.everActive = true
+        if (state == Call.STATE_DISCONNECTED) item.endedAt = System.currentTimeMillis()
         if (item.confirmationTimeout != null) {
             when (state) {
                 Call.STATE_ACTIVE -> {
                     val number = item.confirmationNumber
+                    item.diagnosticAnswered = true
                     clearConfirmation(item)
                     settings.record("call_active", number, "Active after automatic answer attempt")
                 }
@@ -235,7 +242,11 @@ class AssistantInCallService : InCallService() {
             item.evaluated = true
             val candidate = candidate(call)
             settings.record("incoming", candidate.number)
-            when (val decision = CallDecisionEngine.evaluate(candidate, settings.read())) {
+            val decision = CallDecisionEngine.evaluate(candidate, settings.read())
+            item.aiSession.startCellular(requested = false,
+                eligible = decision is CallDecisionEngine.Decision.Eligible, media = CellularMedia())
+            // Phase 1 diagnostic. The production APK has no cellular media transport.
+            if (item.aiSession.stage == AssistantStage.MANUAL_HANDLING) when (decision) {
                 is CallDecisionEngine.Decision.Eligible -> schedule(call, item, decision)
                 is CallDecisionEngine.Decision.Rejected -> {
                     item.gate.cancel()
@@ -392,6 +403,28 @@ class AssistantInCallService : InCallService() {
 
     private fun forget(call: Call) {
         val item = tracked.remove(call) ?: return
+        val ended = item.endedAt > 0 || call.telecomState() == Call.STATE_DISCONNECTED
+        if (ended && call.isManagedByDialer() &&
+            (item.evaluated || item.everActive || call.details.callDirection == Call.Details.DIRECTION_OUTGOING)
+        ) {
+            val details = call.details
+            val at = details.creationTimeMillis.takeIf { it > 0 } ?: System.currentTimeMillis()
+            val number = call.presentedNumber()?.let(NumberNormalizer::normalize)
+            val connected = details.connectTimeMillis.takeIf { it > 0 }
+            val duration = connected?.let { ((item.endedAt.takeIf { end -> end > 0 }
+                ?: System.currentTimeMillis()) - it).coerceAtLeast(0) / 1000 } ?: 0
+            val outcome = when {
+                item.everActive || connected != null -> "answered"
+                details.callDirection == Call.Details.DIRECTION_INCOMING -> "missed"
+                else -> "ended"
+            }
+            val identity = if (details.creationTimeMillis > 0)
+                UUID.nameUUIDFromBytes("$at|${details.callDirection}|${details.accountHandle}".toByteArray()).toString()
+                else item.id
+            MessageRuntime.get(this).finalize(CallHistory.CallMetadata(identity,
+                call.presentationName().takeIf { number != null && it != call.presentedNumber() },
+                number, at, duration, outcome, if (item.diagnosticAnswered) "diagnostic" else "manual"))
+        }
         call.unregisterCallback(item.callback)
         cancelPending(item, "Call is no longer available")
         failConfirmation(item, "Call left Telecom before it became active")

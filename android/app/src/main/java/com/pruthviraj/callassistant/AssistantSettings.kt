@@ -22,6 +22,7 @@ internal data class AssistantConfig(
 ) {
     fun json() = JSONObject()
         .put("enabled", enabled)
+        .put("diagnosticEnabled", enabled)
         .put("delaySeconds", delaySeconds)
         .put("entries", JSONArray(entries.map { it.json() }))
 }
@@ -35,7 +36,7 @@ internal class AssistantSettings(context: Context) {
         val raw = JSONObject(config.getString(CONFIG, "{}") ?: "{}")
         val storedEntries = raw.optJSONArray("entries") ?: JSONArray()
         AssistantConfig(
-            enabled = raw.optBoolean("enabled"),
+            enabled = raw.optBoolean("diagnosticEnabled"),
             delaySeconds = requireNotNull(allowedDelay(if (raw.has("delaySeconds")) raw.getInt("delaySeconds") else 0)),
             entries = (0 until storedEntries.length()).map { index ->
                 val entry = storedEntries.getJSONObject(index)
