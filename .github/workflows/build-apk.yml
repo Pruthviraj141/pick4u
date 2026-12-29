@@ -1,105 +1,41 @@
-name: Build Android APK
-
+name: Android 2.1 dialpad crash reproduction
 on:
   workflow_dispatch:
-    inputs:
-      provision_groq:
-        description: Include Groq credentials in the APK (private repository only)
-        type: boolean
-        default: false
-  push:
-    branches: [main]
-
 permissions:
   contents: read
-
-concurrency:
-  group: apk-${{ github.ref }}
-  cancel-in-progress: true
-
+  actions: read
 jobs:
-  build:
+  baseline:
     runs-on: ubuntu-24.04
-    timeout-minutes: 25
+    timeout-minutes: 10
     steps:
-      - name: Check credential build visibility
-        if: ${{ inputs.provision_groq && !github.event.repository.private }}
-        run: |
-          echo "::error::Credential builds require a private repository."
-          exit 1
-
-      - uses: actions/checkout@v7
-        with:
-          persist-credentials: false
-
-      - uses: actions/setup-node@v7
-        with:
-          node-version: '22'
-          cache: npm
-
-      - uses: actions/setup-java@v6
-        with:
-          distribution: temurin
-          java-version: '21'
-
-      - uses: gradle/actions/setup-gradle@v6
-        if: ${{ !inputs.provision_groq }}
-
-      - name: Verify Android SDK packages
-        run: |
-          test -f "$ANDROID_HOME/platforms/android-36/android.jar"
-          test -x "$ANDROID_HOME/build-tools/35.0.0/aapt2"
-
-      - name: Install frontend dependencies
-        run: npm ci
-
-      - name: Build and sync Capacitor
-        run: |
-          npm run build
-          npx --no-install cap sync android
-
-      - name: Validate the manifest, test call decisions, and build the debug APK
-        working-directory: android
-        run: ./gradlew --no-daemon :app:processDebugMainManifest :app:testDebugUnitTest --tests 'com.pruthviraj.callassistant.*Test' :app:assembleDebug
-
-      - name: Enable KVM for Android emulator
+      - name: Download the previously released APK
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh run download 52499639757 --repo "$GITHUB_REPOSITORY" --name CallAssistant-debug
+      - name: Enable KVM
         run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
-
-      - name: Test runtime on Android 15
-        uses: reactivecircus/android-emulator-runner@4c44018e59b437e86cdfc41da381398f93ed8808 # v2
+      - name: Reproduce the original dialpad crash on Android 15
+        uses: reactivecircus/android-emulator-runner@4c44018e59b437e86cdfc41da381398f93ed8808
         with:
           api-level: 35
           arch: x86_64
           target: google_apis
           disable-linux-hw-accel: false
-          script: python3 .github/scripts/android-smoke.py
-
-      - name: Upload emulator diagnostics on failure
-        if: ${{ failure() }}
+          script: |
+            adb install app-debug.apk
+            adb logcat -c
+            adb shell am start -W -n com.pruthviraj.callassistant/.NativeDialerActivity
+            sleep 3
+            adb logcat -b crash -d > baseline-logcat.txt
+            head -45 baseline-logcat.txt
+            grep -F 'Process: com.pruthviraj.callassistant,' baseline-logcat.txt
+      - name: Upload baseline Logcat
+        if: always()
         uses: actions/upload-artifact@v7
         with:
-          name: Android-runtime-diagnostics
-          path: android-smoke-logs/
-          if-no-files-found: ignore
-
-      - name: Build the private APK with Groq provisioning
-        if: ${{ inputs.provision_groq && github.event.repository.private }}
-        working-directory: android
-        env:
-          GROQ_API_KEY_FALLBACK_1: ${{ secrets.GROQ_API_KEY_FALLBACK_1 }}
-          GROQ_API_KEY_FALLBACK_2: ${{ secrets.GROQ_API_KEY_FALLBACK_2 }}
-        run: |
-          if [ -z "$GROQ_API_KEY_FALLBACK_1" ] && [ -z "$GROQ_API_KEY_FALLBACK_2" ]; then
-            echo "::error::Configure at least one Groq repository secret."
-            exit 1
-          fi
-          ./gradlew --no-daemon --no-build-cache --no-configuration-cache :app:assembleDebug
-
-      - uses: actions/upload-artifact@v7
-        with:
-          name: ${{ inputs.provision_groq && 'CallAssistant-private-debug' || 'CallAssistant-debug' }}
-          path: android/app/build/outputs/apk/debug/app-debug.apk
-          if-no-files-found: error
+          name: Baseline-2.1-Logcat
+          path: baseline-logcat.txt
