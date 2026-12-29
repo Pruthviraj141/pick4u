@@ -92,7 +92,10 @@ def smoke():
     print("PASS: native dialpad, outgoing Telecom call and hangup", flush=True)
 
     caller = "6505550101"
-    adb("emu", "gsm", "call", caller)
+    adb("emu", "gsm", "call", caller, check=False)
+    time.sleep(2)
+    if not any(node.get("text") == "Incoming call" for node in ui()):
+        adb("emu", "gsm", "call", caller, check=False)
     # Answer from the incoming Telecom surface independently of heads-up UI.
     find("Incoming call")
     find("Answer", tap=True, class_name="android.widget.Button")
