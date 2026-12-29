@@ -93,9 +93,9 @@ def smoke():
 
     caller = "6505550101"
     adb("emu", "gsm", "call", caller)
-    # Open the active Telecom surface from the dialpad independently of heads-up UI.
-    find("Incoming call", "Current call", tap=True)
-    find("Answer", tap=True)
+    # Answer from the incoming Telecom surface independently of heads-up UI.
+    find("Incoming call")
+    find("Answer", tap=True, class_name="android.widget.Button")
     find("Call in progress")
     find("End call", tap=True)
     find("Dial a number", "Assistant off")
