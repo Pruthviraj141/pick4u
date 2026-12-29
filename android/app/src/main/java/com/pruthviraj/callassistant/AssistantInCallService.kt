@@ -298,7 +298,9 @@ class AssistantInCallService : InCallService() {
                 settings.record("failed", decision.number, "Attempt already recorded or could not be saved")
                 return@Runnable
             }
-            if (CallDecisionEngine.evaluate(candidate(call), settings.read()) != decision) {
+            if (!CellularMedia().canAnswerWithAi ||
+                CallDecisionEngine.evaluate(candidate(call), settings.read()) != decision
+            ) {
                 settings.record("cancelled", decision.number, "Eligibility changed before Telecom answer")
                 return@Runnable
             }

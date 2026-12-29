@@ -20,12 +20,12 @@ function route() {
 }
 
 const emptyHistory: HistoryPage = { records: [], stats: { calls: 0, missed: 0, callbacks: 0 } }
-const setupKey = 'android-setup-v3'
-
 async function approveAndroidSetup(state: NativeStatus, mediaReady: boolean) {
   if (!state.supported || !state.roleAvailable) return state
   if (!state.isDefaultDialer) state = await callAssistant.requestDialerRole()
   if (!state.isDefaultDialer) return state
+  if (!state.canPlaceCalls) state = await callAssistant.requestCallPermission()
+  if (!state.canPlaceCalls) return state
   if (mediaReady && !state.canVerifyPhoneAccount) state = await callAssistant.requestPhoneNumberPermission()
   if (!state.callNotifications) state = await callAssistant.requestCallNotificationPermission()
   return state
@@ -55,15 +55,14 @@ export default function App() {
   const [keepTranscript, setKeepTranscript] = useState(false)
   const [consent, setConsent] = useState(false)
   const running = useRef(false)
-  const autoSetup = useRef(false)
   const rowQueryRevision = useRef(0)
 
   const refresh = useCallback(async () => {
-    const [state, config, preferences, capabilities] = await Promise.all([
-      callAssistant.getStatus(), callAssistant.getSettings(), messages.getPreferences(),
+    setNative(await callAssistant.getStatus())
+    const [config, preferences, capabilities] = await Promise.all([
+      callAssistant.getSettings(), messages.getPreferences(),
       messages.capabilities(),
     ])
-    setNative(state)
     setPhone(config)
     setPreferences(preferences)
     setFacts(capabilities)
@@ -170,16 +169,6 @@ export default function App() {
     })
   }
 
-  useEffect(() => {
-    if (!native?.supported || !native.roleAvailable || !facts || autoSetup.current || busy) return
-    if (localStorage.getItem(setupKey)) return
-    autoSetup.current = true
-    localStorage.setItem(setupKey, 'done')
-    void setup(native)
-    // The guard records the first attempt, even if Android approval is denied.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [native, facts, busy])
-
   function run(action: () => Promise<unknown>, success?: string) {
     void perform(async () => { await action(); await refresh() }, success)
   }
@@ -204,6 +193,41 @@ export default function App() {
       location.hash = `history/${response.id}`
     })
   }
+
+  const needsSetup = isAndroid && (!native?.isDefaultDialer || !native.canPlaceCalls || !native.callNotifications ||
+    (facts?.aiAnswerAvailable === true && !native.canVerifyPhoneAccount))
+  if (needsSetup) return (
+    <div className="app-shell">
+      <header className="app-header">
+        <span className="brand-icon"><PhoneCall size={22} aria-hidden="true" /></span>
+        <h1>Call Assistant</h1>
+      </header>
+      <main>
+        <section className="hero-panel" aria-labelledby="setup-title">
+          <h2 id="setup-title">Set up calling</h2>
+          <p role="status">{!native ? 'Checking Android approvals…'
+            : !native.supported || !native.roleAvailable ? 'The Android phone role is unavailable on this device.'
+            : !native.isDefaultDialer ? 'Choose Call Assistant as the default phone app.'
+            : !native.canPlaceCalls ? 'Allow Phone permission to place calls.'
+            : !native.callNotifications ? 'Allow notifications so you can see and answer incoming calls.'
+            : 'Allow SIM verification for automatic answering.'}</p>
+          {error && <p role="alert">{error}</p>}
+          <div className="button-group hero-action">
+            <button className="button button-primary" disabled={!native || !native.supported || busy}
+              onClick={() => native && void setup(native)}>Request approvals</button>
+            {!native && error && <button className="button" onClick={() => run(refresh)}>Retry check</button>}
+            {native?.isDefaultDialer && <>
+              {native.hasCurrentCall
+                ? <button className="button" onClick={() => run(callAssistant.openCurrentCall)}>Return to call</button>
+                : <button className="button" onClick={() => run(callAssistant.openDialpad)}>Open dialpad</button>}
+              {!native.canPlaceCalls && <button className="button" onClick={() => run(callAssistant.openAppSettings)}>Phone permission settings</button>}
+              {!native.callNotifications && <button className="button" onClick={() => run(callAssistant.openCallNotificationSettings)}>Notification settings</button>}
+            </>}
+          </div>
+        </section>
+      </main>
+    </div>
+  )
 
   return (
     <div className="app-shell">
@@ -239,24 +263,17 @@ export default function App() {
             <div className="hero-top">
               <span className="hero-icon"><ShieldCheck size={25} aria-hidden="true" /></span>
               <Toggle label="Assistant" checked={facts?.aiAnswerAvailable === true && phone?.enabled === true}
-                disabled={busy || !facts?.aiAnswerAvailable || !native?.isDefaultDialer || !native.canVerifyPhoneAccount}
-                onChange={() => void savePhone(() => callAssistant.setEnabled({ enabled: !phone?.enabled }))} />
+                disabled={busy || !native}
+                onChange={() => void savePhone(() => callAssistant.setEnabled({ enabled: !facts?.aiAnswerAvailable || !phone?.enabled }))} />
             </div>
             <h2>{facts?.aiAnswerAvailable && phone?.enabled ? 'Assistant on' : 'Assistant off'}</h2>
-            <p>{facts?.aiAnswerAvailable ? 'Only selected numbers are eligible for automatic answering.'
-              : 'Calls ring normally. Automatic answering needs verified two-way cellular audio.'}</p>
+            <p>{native?.activationBlocker ?? 'Only selected numbers are eligible for automatic answering.'}</p>
             <div className="button-group hero-action">
-              {native?.roleAvailable && native.supported && !native.isDefaultDialer &&
-                <button className="button button-primary" disabled={busy} onClick={() => void setup(native)}>Approve phone setup</button>}
               <a className="button" href="#contacts">Select contacts</a>
               {native?.hasCurrentCall && <button className="button" disabled={busy} onClick={() => run(callAssistant.openCurrentCall)}>Return to call</button>}
               {native?.isDefaultDialer && !native.hasCurrentCall && <button className="button" disabled={busy} onClick={() => run(callAssistant.openDialpad)}>Open dialpad</button>}
             </div>
           </section>
-          {native?.isDefaultDialer && !native.callNotifications && <p className="notice">
-            Notifications are off. <button className="text-link" disabled={busy} onClick={() => run(callAssistant.requestCallNotificationPermission)}>Allow notifications</button>
-            <button className="text-link" onClick={() => run(callAssistant.openCallNotificationSettings)}>Notification settings</button>
-          </p>}
           <section className="settings-panel hero-action" aria-label="Audio tools">
             {preferences && !preferences.groqConfigured && <p className="subtle">Audio summaries are unavailable in this build.</p>}
             <div className="button-group">

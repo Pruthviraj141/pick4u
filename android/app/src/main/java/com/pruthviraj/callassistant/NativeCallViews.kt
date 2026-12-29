@@ -66,7 +66,7 @@ internal object NativeCallViews {
     fun LinearLayout.row(): LinearLayout = LinearLayout(context).apply {
         gravity = Gravity.CENTER
         orientation = LinearLayout.HORIZONTAL
-        addView(this, LinearLayout.LayoutParams(-1, -2))
+        this@row.addView(this, LinearLayout.LayoutParams(-1, -2))
     }
 
     fun LinearLayout.control(

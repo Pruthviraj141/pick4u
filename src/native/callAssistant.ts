@@ -12,6 +12,7 @@ export interface NativeStatus {
   callNotifications: boolean
   fullScreenCalls: boolean
   hasCurrentCall: boolean
+  activationBlocker: string | null
 }
 
 export interface AllowedNumber {
@@ -54,6 +55,7 @@ interface CallAssistantPlugin {
   openDialpad(): Promise<void>
   openCurrentCall(): Promise<void>
   requestCallNotificationPermission(): Promise<NativeStatus>
+  requestCallPermission(): Promise<NativeStatus>
   requestPhoneNumberPermission(): Promise<NativeStatus>
   addListener(event: 'statusChanged', listener: (status: NativeStatus) => void): Promise<PluginListenerHandle>
   addListener(event: 'eventsChanged', listener: () => void): Promise<PluginListenerHandle>

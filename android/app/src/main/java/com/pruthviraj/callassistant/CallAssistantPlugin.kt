@@ -3,6 +3,7 @@ package com.pruthviraj.callassistant
 import android.Manifest
 import android.app.Activity
 import android.app.role.RoleManager
+import android.content.ComponentName
 import android.content.Intent
 import android.content.SharedPreferences
 import android.content.pm.PackageManager
@@ -24,6 +25,7 @@ import com.getcapacitor.annotation.PermissionCallback
 @CapacitorPlugin(
     name = "CallAssistant",
     permissions = [
+        Permission(alias = "phoneCalls", strings = [Manifest.permission.CALL_PHONE]),
         Permission(alias = "phoneNumber", strings = [Manifest.permission.READ_PHONE_NUMBERS]),
         Permission(alias = "notifications", strings = [Manifest.permission.POST_NOTIFICATIONS]),
     ],
@@ -96,9 +98,11 @@ class CallAssistantPlugin : Plugin() {
             call.reject("Choose an assistant state.")
             return@onMain
         }
-        if (enabled && !CellularMedia().canAnswerWithAi) {
-            call.reject("Two-way cellular audio is unavailable on this build.")
-            return@onMain
+        if (enabled) {
+            activationBlocker()?.let {
+                call.reject(it)
+                return@onMain
+            }
         }
         val before = settings.read().enabled
         val next = settings.update { it.copy(enabled = enabled, delaySeconds = if (enabled) 0 else it.delaySeconds) }
@@ -244,6 +248,13 @@ class CallAssistantPlugin : Plugin() {
     }
 
     @PluginMethod
+    fun requestCallPermission(call: PluginCall) = onMain {
+        if (!context.hasPermission(Manifest.permission.CALL_PHONE)) {
+            requestPermissionForAlias("phoneCalls", call, "permissionResult")
+        } else call.resolve(status())
+    }
+
+    @PluginMethod
     fun requestPhoneNumberPermission(call: PluginCall) = onMain {
         if (!context.canVerifyPhoneAccount()) {
             requestPermissionForAlias("phoneNumber", call, "permissionResult")
@@ -254,6 +265,27 @@ class CallAssistantPlugin : Plugin() {
     private fun permissionResult(call: PluginCall?) {
         call?.resolve(status())
         publishStatus()
+    }
+
+    @Suppress("DEPRECATION")
+    private fun activationBlocker(): String? {
+        if (!context.isDialer()) return "Approve Call Assistant as the default phone app."
+        if (!context.hasPermission(Manifest.permission.CALL_PHONE)) return "Allow Phone permission."
+        if (!context.canShowCallNotifications()) return "Allow incoming call notifications."
+        val service = runCatching {
+            context.packageManager.getServiceInfo(ComponentName(context, AssistantInCallService::class.java), 0)
+        }.getOrNull()
+        if (service?.enabled != true || !service.exported ||
+            service.permission != Manifest.permission.BIND_INCALL_SERVICE
+        ) return "The Android Telecom call service is unavailable."
+        val media = CellularMedia()
+        if (!media.callerAudioVerified || !media.remoteSpeechVerified) {
+            return "Two-way cellular audio is unverified. Calls must be answered manually."
+        }
+        if (!media.consentTransportAvailable) return "The cellular consent audio path is unavailable."
+        if (!context.canVerifyPhoneAccount()) return "Allow SIM verification."
+        if (settings.read().entries.none { it.enabled }) return "Select at least one contact number."
+        return null
     }
 
     @Suppress("DEPRECATION")
@@ -270,6 +302,7 @@ class CallAssistantPlugin : Plugin() {
             .put("canPlaceCalls", context.hasPermission(Manifest.permission.CALL_PHONE))
             .put("callNotifications", context.canShowCallNotifications())
             .put("fullScreenCalls", context.canShowFullScreenCall())
+            .put("activationBlocker", activationBlocker() ?: org.json.JSONObject.NULL)
             .put("hasCurrentCall", AssistantInCallService.current?.preferredCall() != null)
     }
 

@@ -8,6 +8,7 @@ import android.os.Bundle
 import android.provider.Settings
 import android.telecom.Call
 import android.telecom.TelecomManager
+import android.telephony.TelephonyManager
 import android.text.InputFilter
 import android.text.InputType
 import android.view.Gravity
@@ -129,6 +130,15 @@ class NativeDialerActivity : Activity() {
             return
         }
         if (!hasPermission(Manifest.permission.CALL_PHONE)) {
+            val emergency = runCatching {
+                getSystemService(TelephonyManager::class.java)?.isEmergencyNumber(digits) == true
+            }.getOrDefault(false)
+            val systemDialer = telecom?.systemDialerPackage?.takeIf { it != packageName }
+            if (emergency && systemDialer != null) {
+                runCatching { startActivity(Intent(Intent.ACTION_DIAL, uri).setPackage(systemDialer)) }
+                    .onFailure { showMessage("Use Android’s emergency dialler to place the call.") }
+                return
+            }
             requestPermissions(arrayOf(Manifest.permission.CALL_PHONE), CALL_PERMISSION)
             return
         }

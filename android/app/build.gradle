@@ -25,8 +25,8 @@ android {
         applicationId "com.pruthviraj.callassistant"
         minSdkVersion rootProject.ext.minSdkVersion
         targetSdkVersion rootProject.ext.targetSdkVersion
-        versionCode 3
-        versionName "2.1"
+        versionCode 4
+        versionName "2.2"
         buildConfigField "String", "GROQ_KEY_1", groqKey("GROQ_API_KEY_FALLBACK_1")
         buildConfigField "String", "GROQ_KEY_2", groqKey("GROQ_API_KEY_FALLBACK_2")
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
