@@ -29,12 +29,14 @@ def ui():
         return []
 
 
-def find(*labels, timeout=35, tap=False):
+def find(*labels, timeout=35, tap=False, class_name=None):
     wanted = {label.casefold() for label in labels}
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
         nodes = ui()
         for node in nodes:
+            if class_name and node.get("class") != class_name:
+                continue
             if wanted & {node.get("text", "").casefold(), node.get("content-desc", "").casefold()}:
                 if tap:
                     bounds = list(map(int, re.findall(r"\d+", node.get("bounds", ""))))
@@ -81,7 +83,7 @@ def smoke():
     find("Open dialpad", tap=True)
     find("Dial a number")
     for digit in "5550104":
-        find(digit, tap=True)
+        find(digit, tap=True, class_name="android.widget.Button")
     find("5550104")
     find("Call", tap=True)
     find("End call", tap=True)
