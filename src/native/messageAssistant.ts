@@ -57,11 +57,7 @@ interface RecordId { id: string }
 
 interface MessageAssistant {
   getPreferences(): Promise<Preferences>
-  savePreferences(settings: Preferences): Promise<Preferences>
   capabilities(): Promise<Capabilities>
-  enterGroqKey(): Promise<void>
-  deleteGroqKey(): Promise<Preferences>
-  testGroq(): Promise<{ connected: boolean }>
   listHistory(options: { query?: string; filter?: Filter; beforeAt?: number; beforeId?: string }): Promise<HistoryPage>
   getRecord(options: RecordId): Promise<HistoryRecord>
   deleteRecord(options: RecordId): Promise<void>
@@ -72,7 +68,7 @@ interface MessageAssistant {
   getSummaryTarget(): Promise<{ id?: string }>
   pickAudio(): Promise<AudioResult>
   discardAudio(): Promise<void>
-  submitAudio(options: { token: string; consent: boolean; callId?: string }): Promise<RecordId>
+  submitAudio(options: { token: string; consent: boolean; keepTranscript: boolean; callId?: string }): Promise<RecordId>
   startMicTest(options: { consent: boolean }): Promise<void>
   stopMicTest(): Promise<AudioResult>
   cancelMicTest(): Promise<void>

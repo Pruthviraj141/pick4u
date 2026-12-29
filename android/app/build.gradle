@@ -7,15 +7,28 @@ kotlin {
     }
 }
 
+def groqKey = { name ->
+    def value = providers.environmentVariable(name).orElse('').get().trim()
+    if (value && !(value ==~ /gsk_[A-Za-z0-9_-]{20,150}/)) {
+        throw new GradleException("Invalid credential format for " + name)
+    }
+    return '"' + value + '"'
+}
+
 android {
+    buildFeatures {
+        buildConfig = true
+    }
     namespace = "com.pruthviraj.callassistant"
     compileSdk = rootProject.ext.compileSdkVersion
     defaultConfig {
         applicationId "com.pruthviraj.callassistant"
         minSdkVersion rootProject.ext.minSdkVersion
         targetSdkVersion rootProject.ext.targetSdkVersion
-        versionCode 2
-        versionName "2.0"
+        versionCode 3
+        versionName "2.1"
+        buildConfigField "String", "GROQ_KEY_1", groqKey("GROQ_API_KEY_FALLBACK_1")
+        buildConfigField "String", "GROQ_KEY_2", groqKey("GROQ_API_KEY_FALLBACK_2")
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
         aaptOptions {
              // Files and dirs to omit from the packaged assets dir, modified to accommodate modern web apps.

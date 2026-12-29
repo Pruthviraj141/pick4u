@@ -1,6 +1,5 @@
-import { Plus, Search, Trash2, UserRound, UserRoundPlus, UsersRound } from 'lucide-react'
+import { Search, Trash2, UserRound, UserRoundPlus, UsersRound } from 'lucide-react'
 import { useState } from 'react'
-import type { FormEvent } from 'react'
 import { Toggle } from '../../components/Toggle'
 import type { AllowedNumber } from '../../native/callAssistant'
 
@@ -8,14 +7,12 @@ interface ContactProps {
   entries: AllowedNumber[]
   available: boolean
   busy: boolean
-  onAdd: (number: string) => Promise<boolean>
   onChoose: () => void
   onRemove: (number: string) => void
   onEnable: (number: string, enabled: boolean) => void
 }
 
-export function ContactManager({ entries, available, busy, onAdd, onChoose, onRemove, onEnable }: ContactProps) {
-  const [manual, setManual] = useState('')
+export function ContactManager({ entries, available, busy, onChoose, onRemove, onEnable }: ContactProps) {
   const [query, setQuery] = useState('')
   const [removing, setRemoving] = useState<string | null>(null)
   const search = query.trim().toLowerCase()
@@ -26,11 +23,6 @@ export function ContactManager({ entries, available, busy, onAdd, onChoose, onRe
     (/^[+0-9() .-]+$/.test(search) && searchDigits.length > 0 && entry.number.includes(searchDigits)),
   )
 
-  async function submit(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault()
-    if (manual.trim() && await onAdd(manual)) setManual('')
-  }
-
   return (
     <section aria-labelledby="contact-title">
       <div className="section-heading"><h2 id="contact-title">Selected numbers</h2></div>
@@ -40,28 +32,8 @@ export function ContactManager({ entries, available, busy, onAdd, onChoose, onRe
 
       {available && (
         <div className="contact-add">
-          <form onSubmit={(event) => void submit(event)}>
-            <label htmlFor="new-number">Phone number</label>
-            <div className="field-row">
-              <input
-                id="new-number"
-                type="tel"
-                inputMode="tel"
-                maxLength={40}
-                value={manual}
-                placeholder="Enter a number"
-                aria-describedby="number-help"
-                onChange={(event) => setManual(event.target.value)}
-                required
-              />
-              <button type="submit" className="button button-primary" disabled={busy || !manual.trim()}>
-                <Plus size={18} aria-hidden="true" /> Add
-              </button>
-            </div>
-            <p id="number-help" className="subtle text-sm">India is the default region. Use + and the country code for other countries.</p>
-          </form>
-          <button className="button choose-contact" onClick={onChoose} disabled={busy}>
-            <UserRoundPlus size={18} aria-hidden="true" /> Choose a contact number
+          <button className="button button-primary" onClick={onChoose} disabled={busy}>
+            <UserRoundPlus size={18} aria-hidden="true" /> Select from phone contacts
           </button>
         </div>
       )}

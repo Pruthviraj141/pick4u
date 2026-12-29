@@ -2,7 +2,6 @@ package com.pruthviraj.callassistant
 
 import android.Manifest
 import android.app.Activity
-import android.app.AlertDialog
 import android.content.Intent
 import android.media.AudioManager
 import android.media.MediaRecorder
@@ -10,8 +9,6 @@ import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.speech.tts.TextToSpeech
-import android.text.InputType
-import android.widget.EditText
 import androidx.activity.result.ActivityResult
 import com.getcapacitor.JSObject
 import com.getcapacitor.Plugin
@@ -90,22 +87,6 @@ class MessageAssistantPlugin : Plugin() {
     fun getPreferences(call: PluginCall) = work(call) { runtime.preferences() }
 
     @PluginMethod
-    fun savePreferences(call: PluginCall) = work(call) {
-        val owner = call.getString("owner").orEmpty().trim().take(60)
-        val language = call.getString("language")?.takeIf { it in setOf("en", "hi", "mr") }
-        val theme = call.getString("theme")?.takeIf { it in setOf("system", "light", "dark") }
-        val retention = call.getInt("retention")?.takeIf { it in setOf(7, 30, 90) }
-        if (language == null || theme == null || retention == null) throw AssistantFailure("Choose valid assistant settings.")
-        val saved = runtime.settings.edit().putString("owner", owner).putString("language", language)
-            .putString("theme", theme).putInt("retention", retention)
-            .putBoolean("keepTranscript", call.getBoolean("keepTranscript") == true).commit()
-        if (!saved) throw AssistantFailure("Android could not save these settings.")
-        runtime.prune()
-        runtime.changed()
-        runtime.preferences()
-    }
-
-    @PluginMethod
     fun capabilities(call: PluginCall) = work(call) {
         val events = AssistantSettings(context).recentEvents()
         fun observed(type: String) = (0 until events.length()).any { events.optJSONObject(it)?.optString("type") == type }
@@ -114,41 +95,6 @@ class MessageAssistantPlugin : Plugin() {
             .put("matchingObserved", observed("match")).put("answerObserved", observed("call_active"))
             .put("callerAudioVerified", media.callerAudioVerified).put("remoteSpeechVerified", media.remoteSpeechVerified)
             .put("aiAnswerAvailable", media.canAnswerWithAi)
-    }
-
-    @PluginMethod
-    fun enterGroqKey(call: PluginCall) = main {
-        val input = EditText(activity).apply {
-            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
-            isSaveEnabled = false
-            importantForAutofill = android.view.View.IMPORTANT_FOR_AUTOFILL_NO
-            setSingleLine()
-            hint = "Groq API key"
-        }
-        val dialog = AlertDialog.Builder(activity).setTitle("Groq API key").setView(input)
-            .setNegativeButton("Cancel") { _, _ -> call.resolve() }
-            .setPositiveButton("Save") { _, _ ->
-                val key = input.text.toString()
-                input.text.clear()
-                work(call) {
-                    runtime.credentials.save(key)
-                    runtime.preferences()
-                }
-            }.setOnCancelListener { call.resolve() }.create()
-        dialog.show()
-        dialog.window?.addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE)
-    }
-
-    @PluginMethod
-    fun deleteGroqKey(call: PluginCall) = work(call) {
-        runtime.credentials.delete()
-        runtime.preferences()
-    }
-
-    @PluginMethod
-    fun testGroq(call: PluginCall) = work(call, runtime.network) {
-        GroqClient(runtime.credentials.requireKey()).testConnection()
-        JSONObject().put("connected", true)
     }
 
     @PluginMethod
@@ -262,7 +208,8 @@ class MessageAssistantPlugin : Plugin() {
         draft = null
         work(call) {
             try {
-                JSONObject().put("id", runtime.process(source.file, call.getString("callId"), source.mode))
+                JSONObject().put("id", runtime.process(source.file, call.getString("callId"), source.mode,
+                    call.getBoolean("keepTranscript") == true))
             } catch (e: Exception) {
                 source.file.delete()
                 throw e

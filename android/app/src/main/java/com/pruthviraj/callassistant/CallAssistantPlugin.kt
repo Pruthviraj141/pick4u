@@ -96,8 +96,12 @@ class CallAssistantPlugin : Plugin() {
             call.reject("Choose an assistant state.")
             return@onMain
         }
+        if (enabled && !CellularMedia().canAnswerWithAi) {
+            call.reject("Two-way cellular audio is unavailable on this build.")
+            return@onMain
+        }
         val before = settings.read().enabled
-        val next = settings.update { it.copy(enabled = enabled) }
+        val next = settings.update { it.copy(enabled = enabled, delaySeconds = if (enabled) 0 else it.delaySeconds) }
         if (next == null) {
             call.reject("Android could not save the assistant setting.")
         } else {

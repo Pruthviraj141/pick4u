@@ -243,11 +243,13 @@ class AssistantInCallService : InCallService() {
             val candidate = candidate(call)
             settings.record("incoming", candidate.number)
             val decision = CallDecisionEngine.evaluate(candidate, settings.read())
-            item.aiSession.startCellular(requested = false,
+            item.aiSession.startCellular(requested = settings.read().enabled,
                 eligible = decision is CallDecisionEngine.Decision.Eligible, media = CellularMedia())
-            // Phase 1 diagnostic. The production APK has no cellular media transport.
-            if (item.aiSession.stage == AssistantStage.MANUAL_HANDLING) when (decision) {
-                is CallDecisionEngine.Decision.Eligible -> schedule(call, item, decision)
+            when (decision) {
+                is CallDecisionEngine.Decision.Eligible -> {
+                    if (item.aiSession.stage == AssistantStage.ANSWERING) schedule(call, item, decision)
+                    else settings.record("manual_only", candidate.number, "AI audio unavailable")
+                }
                 is CallDecisionEngine.Decision.Rejected -> {
                     item.gate.cancel()
                     val type = when (decision.reason) {

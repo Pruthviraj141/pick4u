@@ -2,6 +2,11 @@ name: Build Android APK
 
 on:
   workflow_dispatch:
+    inputs:
+      provision_groq:
+        description: Include Groq credentials in the APK (private repository only)
+        type: boolean
+        default: false
   push:
     branches: [main]
 
@@ -17,6 +22,12 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     steps:
+      - name: Check credential build visibility
+        if: ${{ inputs.provision_groq && !github.event.repository.private }}
+        run: |
+          echo "::error::Credential builds require a private repository."
+          exit 1
+
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
@@ -32,6 +43,7 @@ jobs:
           java-version: '21'
 
       - uses: gradle/actions/setup-gradle@v6
+        if: ${{ !inputs.provision_groq }}
 
       - name: Verify Android SDK packages
         run: |
@@ -50,8 +62,21 @@ jobs:
         working-directory: android
         run: ./gradlew --no-daemon :app:processDebugMainManifest :app:testDebugUnitTest --tests 'com.pruthviraj.callassistant.*Test' :app:assembleDebug
 
+      - name: Build the private APK with Groq provisioning
+        if: ${{ inputs.provision_groq && github.event.repository.private }}
+        working-directory: android
+        env:
+          GROQ_API_KEY_FALLBACK_1: ${{ secrets.GROQ_API_KEY_FALLBACK_1 }}
+          GROQ_API_KEY_FALLBACK_2: ${{ secrets.GROQ_API_KEY_FALLBACK_2 }}
+        run: |
+          if [ -z "$GROQ_API_KEY_FALLBACK_1" ] && [ -z "$GROQ_API_KEY_FALLBACK_2" ]; then
+            echo "::error::Configure at least one Groq repository secret."
+            exit 1
+          fi
+          ./gradlew --no-daemon --no-build-cache --no-configuration-cache :app:assembleDebug
+
       - uses: actions/upload-artifact@v7
         with:
-          name: CallAssistant-debug
+          name: ${{ inputs.provision_groq && 'CallAssistant-private-debug' || 'CallAssistant-debug' }}
           path: android/app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error

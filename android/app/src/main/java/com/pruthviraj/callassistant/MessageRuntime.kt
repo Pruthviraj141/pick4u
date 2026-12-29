@@ -122,12 +122,11 @@ internal class MessageRuntime private constructor(private val context: Context) 
     fun temporary(extension: String) = File(audioDir, "${UUID.randomUUID()}.$extension")
 
     @Synchronized
-    fun process(file: File, target: String?, mode: String): String {
+    fun process(file: File, target: String?, mode: String, keepTranscript: Boolean): String {
         if (active) throw AssistantFailure("Wait for the current recording to finish.")
-        val client = GroqClient(credentials.requireKey())
+        val client = GroqClient(credentials.requireKeys())
         val session = AssistantSession().apply { startImport() }
         val id = history.claim(target, mode)
-        val keepTranscript = settings.getBoolean("keepTranscript", false)
         active = true
         changed()
         network.execute {

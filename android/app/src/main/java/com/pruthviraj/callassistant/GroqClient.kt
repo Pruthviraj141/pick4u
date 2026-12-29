@@ -1,8 +1,6 @@
 package com.pruthviraj.callassistant
 
 import android.content.Context
-import android.security.keystore.KeyGenParameterSpec
-import android.security.keystore.KeyProperties
 import android.util.Base64
 import org.json.JSONArray
 import org.json.JSONObject
@@ -15,7 +13,6 @@ import java.net.URL
 import java.security.KeyStore
 import java.util.UUID
 import javax.crypto.Cipher
-import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
 
@@ -25,50 +22,25 @@ internal class GroqCredentials(context: Context) {
     private val prefs = context.getSharedPreferences("groq_credentials", Context.MODE_PRIVATE)
     private val store get() = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
 
-    @Synchronized
-    fun save(input: String) {
-        val value = input.trim()
-        if (!Regex("""gsk_[A-Za-z0-9_-]{20,150}""").matches(value)) {
-            throw AssistantFailure("Enter a valid Groq API key.")
-        }
-        val key = store.getKey(ALIAS, null) as? SecretKey
-            ?: KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore").apply {
-                init(KeyGenParameterSpec.Builder(ALIAS, KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT)
-                    .setKeySize(256).setBlockModes(KeyProperties.BLOCK_MODE_GCM)
-                    .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE).build())
-            }.generateKey()
-        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
-        cipher.init(Cipher.ENCRYPT_MODE, key)
-        val data = cipher.doFinal(value.toByteArray(Charsets.UTF_8))
-        val saved = prefs.edit().putString("value", encode(data)).putString("iv", encode(cipher.iv)).commit()
-        if (!saved) throw AssistantFailure("Android could not save the key.")
-    }
+    private val bundledKeys = listOf(BuildConfig.GROQ_KEY_1, BuildConfig.GROQ_KEY_2)
+        .filter(String::isNotBlank).distinct()
 
-    fun configured(): Boolean = prefs.contains("value")
+    fun configured() = bundledKeys.isNotEmpty() || prefs.contains("value")
 
-    @Synchronized
-    fun delete() {
-        // Delete the encryption key first so an unsuccessful preference update cannot preserve credentials.
-        store.deleteEntry(ALIAS)
-        if (!prefs.edit().clear().commit()) throw AssistantFailure("Android could not clear the credential settings.")
-    }
-
-    @Synchronized
-    fun requireKey(): String {
-        if (!configured()) throw AssistantFailure("Add your Groq key in Settings first.")
+    fun requireKeys(): List<String> {
+        if (bundledKeys.isNotEmpty()) return bundledKeys
+        if (!configured()) throw AssistantFailure("Audio summaries require an AI enabled build.")
         return try {
             val key = store.getKey(ALIAS, null) as? SecretKey ?: error("Missing key")
             val iv = Base64.decode(prefs.getString("iv", null), Base64.NO_WRAP)
             val value = Base64.decode(prefs.getString("value", null), Base64.NO_WRAP)
             val cipher = Cipher.getInstance("AES/GCM/NoPadding")
             cipher.init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(128, iv))
-            cipher.doFinal(value).toString(Charsets.UTF_8)
+            listOf(cipher.doFinal(value).toString(Charsets.UTF_8))
         } catch (_: Exception) {
-            throw AssistantFailure("Android could not unlock the Groq key. Replace it in Settings.")
+            throw AssistantFailure("Android could not unlock the saved AI credential.")
         }
     }
-
-    private fun encode(value: ByteArray) = Base64.encodeToString(value, Base64.NO_WRAP)
 
     private companion object { const val ALIAS = "call_assistant_groq_v1" }
 }
@@ -108,7 +80,9 @@ internal object SummarySchema {
     private fun validText(value: Any?, max: Int) = value is String && value.isNotBlank() && value.length <= max
 }
 
-internal class GroqClient(private val apiKey: String) {
+internal class GroqClient(private val keys: List<String>) {
+    private var keyIndex = 0
+    private class RejectedKey(val status: Int) : Exception()
     data class Transcript(val text: String, val language: String)
 
     fun testConnection() {
@@ -169,6 +143,18 @@ internal class GroqClient(private val apiKey: String) {
 
     private fun request(path: String, type: String? = null, length: Long = 0,
         body: ((OutputStream) -> Unit)? = null): JSONObject {
+        while (true) {
+            try {
+                return requestWithKey(keys[keyIndex], path, type, length, body)
+            } catch (error: RejectedKey) {
+                if (keyIndex == keys.lastIndex) throw AssistantFailure(statusMessage(error.status))
+                keyIndex++
+            }
+        }
+    }
+
+    private fun requestWithKey(apiKey: String, path: String, type: String?, length: Long,
+        body: ((OutputStream) -> Unit)? = null): JSONObject {
         for (attempt in 0..1) {
             val connection = URL("https://api.groq.com/openai/v1$path").openConnection() as HttpURLConnection
             var retryDelay = 0L
@@ -203,6 +189,8 @@ internal class GroqClient(private val apiKey: String) {
                 val delay = connection.getHeaderField("Retry-After")?.toLongOrNull()?.coerceAtLeast(1) ?: 2L
                 if (attempt == 0 && (status == 429 || status in 500..599) && delay <= 8) {
                     retryDelay = delay * 1000
+                } else if (status in setOf(401, 403, 429)) {
+                    throw RejectedKey(status)
                 } else throw AssistantFailure(statusMessage(status))
             } catch (_: java.net.SocketTimeoutException) {
                 throw AssistantFailure("The Groq request timed out. Try again when your connection is stable.")

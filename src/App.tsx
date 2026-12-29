@@ -1,19 +1,17 @@
-import { CircleAlert, History, PhoneCall, Settings2, ShieldCheck, Upload, UsersRound } from 'lucide-react'
+import { CircleAlert, History, PhoneCall, ShieldCheck, Upload, UsersRound } from 'lucide-react'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { Toggle } from './components/Toggle'
 import { ContactManager } from './features/contacts/ContactManager'
 import { CallHistory, RecordDetail, RecordList } from './features/messages/CallHistory'
-import { Settings } from './features/messages/Settings'
 import { callAssistant, isAndroid } from './native/callAssistant'
-import type { AssistantSettings, CallEvent, NativeStatus } from './native/callAssistant'
+import type { AssistantSettings, NativeStatus } from './native/callAssistant'
 import { messages } from './native/messageAssistant'
 import type { AudioDraft, Capabilities, Filter, HistoryPage, HistoryRecord, Preferences } from './native/messageAssistant'
 
 const pages = [
-  { id: 'assistant', label: 'Dashboard', Icon: PhoneCall },
+  { id: 'assistant', label: 'Home', Icon: PhoneCall },
   { id: 'history', label: 'History', Icon: History },
   { id: 'contacts', label: 'Contacts', Icon: UsersRound },
-  { id: 'settings', label: 'Settings', Icon: Settings2 },
 ] as const
 
 function route() {
@@ -22,6 +20,17 @@ function route() {
 }
 
 const emptyHistory: HistoryPage = { records: [], stats: { calls: 0, missed: 0, callbacks: 0 } }
+const setupKey = 'android-setup-v3'
+
+async function approveAndroidSetup(state: NativeStatus, mediaReady: boolean) {
+  if (!state.supported || !state.roleAvailable) return state
+  if (!state.isDefaultDialer) state = await callAssistant.requestDialerRole()
+  if (!state.isDefaultDialer) return state
+  if (mediaReady && !state.canVerifyPhoneAccount) state = await callAssistant.requestPhoneNumberPermission()
+  if (!state.callNotifications) state = await callAssistant.requestCallNotificationPermission()
+  return state
+}
+
 const messageFor = (error: unknown) => error instanceof Error ? error.message : 'Android could not complete the action.'
 
 export default function App() {
@@ -30,7 +39,6 @@ export default function App() {
   const [phone, setPhone] = useState<AssistantSettings | null>(null)
   const [preferences, setPreferences] = useState<Preferences | null>(null)
   const [facts, setFacts] = useState<Capabilities | null>(null)
-  const [events, setEvents] = useState<CallEvent[]>([])
   const [history, setHistory] = useState(emptyHistory)
   const [recent, setRecent] = useState<HistoryRecord[]>([])
   const [detail, setDetail] = useState<HistoryRecord | null>(null)
@@ -44,20 +52,21 @@ export default function App() {
   const [recording, setRecording] = useState(false)
   const [draft, setDraft] = useState<AudioDraft | null>(null)
   const [attachTo, setAttachTo] = useState('')
+  const [keepTranscript, setKeepTranscript] = useState(false)
   const [consent, setConsent] = useState(false)
   const running = useRef(false)
+  const autoSetup = useRef(false)
   const rowQueryRevision = useRef(0)
 
   const refresh = useCallback(async () => {
-    const [state, config, preferences, capabilities, diagnostics] = await Promise.all([
+    const [state, config, preferences, capabilities] = await Promise.all([
       callAssistant.getStatus(), callAssistant.getSettings(), messages.getPreferences(),
-      messages.capabilities(), callAssistant.getRecentEvents(),
+      messages.capabilities(),
     ])
     setNative(state)
     setPhone(config)
     setPreferences(preferences)
     setFacts(capabilities)
-    setEvents(diagnostics.events)
   }, [])
 
   useEffect(() => {
@@ -155,6 +164,22 @@ export default function App() {
     }
   }
 
+  async function setup(state: NativeStatus) {
+    await perform(async () => {
+      setNative(await approveAndroidSetup(state, facts?.aiAnswerAvailable === true))
+    })
+  }
+
+  useEffect(() => {
+    if (!native?.supported || !native.roleAvailable || !facts || autoSetup.current || busy) return
+    if (localStorage.getItem(setupKey)) return
+    autoSetup.current = true
+    localStorage.setItem(setupKey, 'done')
+    void setup(native)
+    // The guard records the first attempt, even if Android approval is denied.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [native, facts, busy])
+
   function run(action: () => Promise<unknown>, success?: string) {
     void perform(async () => { await action(); await refresh() }, success)
   }
@@ -175,7 +200,7 @@ export default function App() {
     void perform(async () => {
       const token = draft.token
       setDraft(null)
-      const response = await messages.submitAudio({ token, consent, callId: attachTo || undefined })
+      const response = await messages.submitAudio({ token, consent, keepTranscript, callId: attachTo || undefined })
       location.hash = `history/${response.id}`
     })
   }
@@ -184,7 +209,7 @@ export default function App() {
     <div className="app-shell">
       <header className="app-header">
         <span className="brand-icon"><PhoneCall size={22} aria-hidden="true" /></span>
-        <div><h1>Call Assistant</h1><p>Personal call and message assistant</p></div>
+        <h1>Call Assistant</h1>
       </header>
       <main id="main-content">
         {!isAndroid && <p className="notice"><CircleAlert size={18} aria-hidden="true" /> Android is required for calls, audio imports and local history.</p>}
@@ -199,7 +224,10 @@ export default function App() {
           <label className="check-row"><input type="checkbox" checked={consent} onChange={(event) => setConsent(event.target.checked)} />
             I have permission to send this recording to Groq for processing.
           </label>
-          {!preferences?.groqConfigured && <a className="text-link" href="#settings">Add your Groq key in Settings</a>}
+          <label className="check-row"><input type="checkbox" checked={keepTranscript} onChange={(event) => setKeepTranscript(event.target.checked)} />
+            Keep the transcript on this device
+          </label>
+          {!preferences?.groqConfigured && <p className="subtle">Audio summaries require an AI enabled build.</p>}
           <div className="button-group">
             <button className="button button-primary" disabled={busy || !consent || !preferences?.groqConfigured} onClick={submitAudio}>Transcribe and summarize</button>
             <button className="button" disabled={busy} onClick={() => void perform(async () => { await messages.discardAudio(); setDraft(null) })}>Discard audio</button>
@@ -210,29 +238,50 @@ export default function App() {
           <section className="hero-panel">
             <div className="hero-top">
               <span className="hero-icon"><ShieldCheck size={25} aria-hidden="true" /></span>
-              <Toggle label="Unattended AI answering" checked={false} disabled onChange={() => undefined} />
+              <Toggle label="Assistant" checked={facts?.aiAnswerAvailable === true && phone?.enabled === true}
+                disabled={busy || !facts?.aiAnswerAvailable || !native?.isDefaultDialer || !native.canVerifyPhoneAccount}
+                onChange={() => void savePhone(() => callAssistant.setEnabled({ enabled: !phone?.enabled }))} />
             </div>
-            <h2>Manual call handling</h2>
-            <p>Unattended AI answering requires verified caller audio and speech delivery on a physical phone. Import a recording to create a summary.</p>
+            <h2>{facts?.aiAnswerAvailable && phone?.enabled ? 'Assistant on' : 'Assistant off'}</h2>
+            <p>{facts?.aiAnswerAvailable ? 'Only selected numbers are eligible for automatic answering.'
+              : 'Calls ring normally. Automatic answering needs verified two-way cellular audio.'}</p>
             <div className="button-group hero-action">
-              <button className="button button-primary" disabled={busy || !preferences || recording} onClick={() => importAudio()}><Upload size={17} /> Import audio</button>
-              <a className="button" href="#settings">Check readiness</a>
+              {native?.roleAvailable && native.supported && !native.isDefaultDialer &&
+                <button className="button button-primary" disabled={busy} onClick={() => void setup(native)}>Approve phone setup</button>}
+              <a className="button" href="#contacts">Select contacts</a>
               {native?.hasCurrentCall && <button className="button" disabled={busy} onClick={() => run(callAssistant.openCurrentCall)}>Return to call</button>}
               {native?.isDefaultDialer && !native.hasCurrentCall && <button className="button" disabled={busy} onClick={() => run(callAssistant.openDialpad)}>Open dialpad</button>}
             </div>
           </section>
-          <div className="daily-stats">
-            <div><strong>{history.stats.calls}</strong><span>Calls today</span></div>
-            <div><strong>{history.stats.missed}</strong><span>Missed today</span></div>
-            <a href="#history" onClick={() => setFilter('callback')}><strong>{history.stats.callbacks}</strong><span>Pending callbacks</span></a>
-          </div>
+          {native?.isDefaultDialer && !native.callNotifications && <p className="notice">
+            Notifications are off. <button className="text-link" disabled={busy} onClick={() => run(callAssistant.requestCallNotificationPermission)}>Allow notifications</button>
+            <button className="text-link" onClick={() => run(callAssistant.openCallNotificationSettings)}>Notification settings</button>
+          </p>}
+          <section className="settings-panel hero-action" aria-label="Audio tools">
+            {preferences && !preferences.groqConfigured && <p className="subtle">Audio summaries are unavailable in this build.</p>}
+            <div className="button-group">
+              <button className="button" disabled={busy || !preferences?.groqConfigured || recording} onClick={() => importAudio()}><Upload size={17} /> Import audio</button>
+              {preferences && <button className="button" disabled={busy} onClick={() => run(() =>
+                messages.previewVoice({ owner: preferences.owner, language: preferences.language, phrase: 'greeting' }))}>Preview voice</button>}
+              {preferences?.groqConfigured && (recording ?
+                <button className="button" disabled={busy} onClick={() => void perform(async () => {
+                  const result = await messages.stopMicTest()
+                  setRecording(false)
+                  if ('token' in result) { setConsent(false); setDraft(result) }
+                })}>Stop test recording</button> :
+                <button className="button" disabled={busy} onClick={() => void perform(async () => {
+                  setAttachTo('')
+                  await messages.startMicTest({ consent: true })
+                  setRecording(true)
+                })}>Record a mic test</button>)}
+            </div>
+          </section>
           <div className="section-heading"><h2>Recent summaries</h2><a href="#history" className="text-link" onClick={() => setFilter('all')}>View history</a></div>
           <RecordList records={recent} empty="No summaries saved yet" />
         </>}
 
         {page === 'contacts' && <ContactManager
           entries={phone?.entries ?? []} available={phone !== null} busy={busy}
-          onAdd={(number) => savePhone(() => callAssistant.addAllowedNumber({ number }))}
           onChoose={() => void perform(async () => {
             const selected = await callAssistant.pickContactNumber()
             if (!selected.cancelled) setPhone(await callAssistant.addAllowedNumber({ number: selected.number, name: selected.name }))
@@ -266,22 +315,6 @@ export default function App() {
           }}
         /> : <p className="notice" role="status">Loading call details…</p>)}
 
-        {page === 'settings' && phone && preferences && <Settings
-          busy={busy} status={native} facts={facts} settings={phone} preferences={preferences} events={events} recording={recording}
-          run={run} changeCallSettings={(action) => void savePhone(action)}
-          save={(value) => perform(async () => setPreferences(await messages.savePreferences(value)), 'Preferences saved.')}
-          importAudio={() => importAudio()} startRecording={() => void perform(async () => {
-            setAttachTo('')
-            await messages.startMicTest({ consent: true })
-            setRecording(true)
-          })}
-          stopRecording={() => void perform(async () => {
-            const result = await messages.stopMicTest()
-            setRecording(false)
-            if ('token' in result) { setConsent(false); setDraft(result) }
-          })}
-          cancelRecording={() => void perform(async () => { await messages.cancelMicTest(); setRecording(false) })}
-        />}
       </main>
       <nav className="bottom-nav" aria-label="Main navigation">
         <div className="nav-items">
